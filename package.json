@@ -1,0 +1,69 @@
+{
+  "name": "@lostgost/dsh-rea-mode",
+  "version": "0.4.0",
+  "description": "REA 分析模式：在 DeepSeek Harness 中为每个 REA 会话独立连接本机分析工具，支持原生 PTC、受控派发和可选 OPS。",
+  "author": "lostgost",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lostgost888/dsh-rea-mode.git"
+  },
+  "homepage": "https://github.com/lostgost888/dsh-rea-mode#readme",
+  "bugs": {
+    "url": "https://github.com/lostgost888/dsh-rea-mode/issues"
+  },
+  "keywords": ["deepseek-harness", "dsh", "dsh-plugin", "rea", "mcp", "ptc"],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public",
+    "tag": "latest"
+  },
+  "type": "module",
+  "engines": { "dsh": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0" },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./ops": "./src/ops.js",
+    "./ptc": "./presets/ptc.js",
+    "./session": "./src/rea-session.js",
+    "./package.json": "./package.json",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js", "client.js", "src/*.js", "presets/*.js", "cordis.patch.yml", "icon.svg", "locale/*.json",
+    "README.md", "CHANGELOG.md", "docs/README.en.md", "docs/CHANGELOG.en.md", "docs/DETAIL.md", "docs/DETAIL.en.md", "LICENSE"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-scope": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-agent-preset": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-tool-registry-ptc": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-mcp-client": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-tool-subagent": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-subagent": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/dsh-typert-protocol": ">=0.3.0-rc.2 <0.3.1-0 || >=0.4.0-rc.1 <0.4.1-0",
+    "@deepseek-ai/schemastery": "~3.20.0 || ~3.21.0",
+    "dsh-ops": "^0.5.8"
+  },
+  "peerDependenciesMeta": {
+    "@deepseek-ai/dsh": { "optional": true },
+    "@deepseek-ai/dsh-scope": { "optional": true },
+    "@deepseek-ai/dsh-agent-preset": { "optional": true },
+    "@deepseek-ai/dsh-tool-registry-ptc": { "optional": true },
+    "@deepseek-ai/dsh-mcp-client": { "optional": true },
+    "@deepseek-ai/dsh-tool-subagent": { "optional": true },
+    "@deepseek-ai/dsh-subagent": { "optional": true },
+    "@deepseek-ai/dsh-typert-protocol": { "optional": true },
+    "@deepseek-ai/schemastery": { "optional": true },
+    "dsh-ops": { "optional": true }
+  },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web", "immediately": true,
+      "inject": ["@deepseek-ai/dsh-api-remotes", "@deepseek-ai/dsh-client-locale", "@deepseek-ai/dsh-client-ui-settings"]
+    }
+  },
+  "scripts": { "test": "node --test tests/*.test.js" }
+}

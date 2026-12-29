@@ -1,0 +1,4 @@
+- insert:
+    - id: local-rea-mode-host
+      name: '@lostgost/dsh-rea-mode'
+      config: {}
