@@ -35,6 +35,11 @@ jobs:
       - name: Report toolchain
         run: node --version && npm --version
       - name: Test public checkout
+        # Avoid Windows 8.3 aliases: storage tests require canonical, non-linked paths.
+        env:
+          TMP: ${{ runner.temp }}
+          TEMP: ${{ runner.temp }}
+          TMPDIR: ${{ runner.temp }}
         run: npm test
       - name: Check tracked files and package preview
         if: runner.os == 'Linux'
