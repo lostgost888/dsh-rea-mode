@@ -15,22 +15,45 @@ export function mainRow(ctx) {
   return row.disabled ? 'disabled' : row.fiber?.state === 2 ? 'active' : 'inactive'
 }
 
-// 是否安装与是否实际接入是两件事。未启用的分支不解析任何 OPS 模块。
-export async function selectOps(ctx, enabled) {
+export const opsRow = ctx => [...ctx.loader.entries()].find(e => e.id === 'include:dsh-ops' && e.options.name === 'dsh-ops')
+
+// 已装配的预设不能热切回原生，也不能沿用同名新实例的身份。
+export function opsProblem(ctx, state, row = mainRow(ctx)) {
+  if (['conflict', 'legacy', 'unknown'].includes(row)) return row
+  if (!state.ops) return
+  if (row !== 'active') return row
+  if (!state.opsOwner || state.opsOwner !== opsRow(ctx)?.fiber) return 'replaced'
+}
+
+// 没有主行时只定位清单；未启用的分支不执行 OPS 代码。
+export async function resolveOps(ctx, enabled) {
   const row = mainRow(ctx)
   if (['conflict', 'legacy', 'unknown'].includes(row)) throw Error(row)
-  if (!enabled || row !== 'active') return null
-  try { return await loadOps() } catch (e) {
-    if (['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED', 'OPS_API'].includes(e.code ?? e.message)) return null
-    throw e
+  if (!enabled) return { status: 'off' }
+  if (row === 'disabled' || row === 'inactive') return { status: row }
+  try {
+    if (row === 'absent') {
+      createRequire(import.meta.url).resolve('dsh-ops/package.json')
+      return { status: 'unmounted' }
+    }
+    return { status: 'loaded', api: await loadOps() }
+  } catch (e) {
+    if (['MODULE_NOT_FOUND', 'ERR_MODULE_NOT_FOUND'].includes(e?.code)) return { status: row === 'absent' ? 'missing' : 'unresolved' }
+    if (e?.code === 'ERR_PACKAGE_PATH_NOT_EXPORTED' || e?.code === 'OPS_API') return { status: 'api' }
+    throw Error('opsLoad', { cause: e })
   }
+}
+
+// 保留 ./ops 原有的 API 或 null 返回契约。
+export async function selectOps(ctx, enabled) {
+  return (await resolveOps(ctx, enabled)).api ?? null
 }
 
 async function loadOps() {
   const require = createRequire(import.meta.url)
   const { version } = require('dsh-ops/package.json')
   const { integration, diagnose } = await import('dsh-ops/integration')
-  if (typeof integration !== 'function' || typeof diagnose !== 'function') throw Error('OPS_API')
+  if (typeof integration !== 'function' || typeof diagnose !== 'function') throw Object.assign(Error('OPS_API'), { code: 'OPS_API' })
   return { integration, diagnose, version }
 }
 

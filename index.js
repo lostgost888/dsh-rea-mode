@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { definition, ID } from './presets/rea.js'
-import { selectOps, mainRow } from './src/ops.js'
+import { resolveOps, opsProblem, opsRow } from './src/ops.js'
 import { generations } from './src/rea-session.js'
 import { sources } from './src/policy.js'
 import { inspectInstallation } from './src/discovery.js'
@@ -45,9 +45,7 @@ export async function apply(ctx, config) {
       schedule()
     },
     bindingOk(initializing = false) {
-      const row = mainRow(ctx)
-      return !!(state.live && (initializing || !state.installTask) && state.runtime?.unchanged() && !['conflict', 'legacy', 'unknown'].includes(row) &&
-        (!state.ops || (row === 'active' && state.opsOwner === opsRow()?.fiber)))
+      return !!(state.live && (initializing || !state.installTask) && state.runtime?.unchanged() && !opsProblem(ctx, state))
     },
     async audit() {
       if (!state.live || !release || !state.scope) return state.audited = false
@@ -59,7 +57,6 @@ export async function apply(ctx, config) {
     schedule,
   }
   state.dispatch = dispatch(ctx, state)
-  const opsRow = () => [...ctx.loader.entries()].find(e => e.id === 'include:dsh-ops' && e.options.name === 'dsh-ops')
   let release, scheduled = false
   function schedule() {
     if (!state.live || scheduled || !release) return
@@ -102,24 +99,26 @@ export async function apply(ctx, config) {
   async function initialize(fresh) {
     try { await register(fresh) } catch (e) {
       state.fail(e.message.includes('Duplicate agent preset') ? 'duplicate' :
-        ['path', 'version', 'unconfigured', 'legacy', 'conflict', 'unknown', 'OPS_API'].includes(e.message) ? e.message : 'dependency')
+        ['path', 'version', 'unconfigured', 'legacy', 'conflict', 'unknown', 'opsLoad'].includes(e.message) ? e.message : 'dependency')
     }
   }
   async function register(fresh) {
     if (config.presetEnabled === false) return
-    const main = opsRow()
+    const main = opsRow(ctx)
     // 仅等待正在激活的 OPS 同级行，不能在这里等待整个 Loader（包含自身）。
     if (ops.enabled && main?.fiber?.state === 1) {
       try { await main.fiber.await() } catch { /* 未挂载的增强不参与原生组合。 */ }
     }
     if (!state.live) return
-    state.opsOwner = opsRow()?.fiber
-    state.ops = await selectOps(ctx, ops.enabled)
+    state.opsOwner = opsRow(ctx)?.fiber
+    const selected = await resolveOps(ctx, ops.enabled)
+    state.opsStatus = selected.status
+    state.ops = selected.api ?? null
     const scan = fresh ?? await state.scan()
     if (scan.error) return state.fail(scan.error)
     state.runtime = scan.runtime
     if (!state.live) return
-    if (!state.bindingOk(true)) return state.fail(mainRow(ctx))
+    if (!state.bindingOk(true)) return state.fail(opsProblem(ctx, state) ?? 'path')
     if ([...ctx.loader.entries()].some(row => row.options.name === '@deepseek-ai/dsh-agent-preset' && row.options.config?.id === ID && !row.disabled)) {
       return state.fail('duplicate')
     }

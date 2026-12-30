@@ -6,7 +6,7 @@ import { sources } from './policy.js'
 import { inspectInstallation } from './discovery.js'
 import { startInstall } from './installer.js'
 import { components } from './locations.js'
-import { mainRow } from './ops.js'
+import { mainRow, opsProblem, opsRow } from './ops.js'
 import { cleanupFailure, closedOk, confirmedExit, privateHost } from './rea-session.js'
 
 const pkg = '@lostgost/dsh-rea-mode', namespace = 'localReaMode'
@@ -15,7 +15,12 @@ const messages = {
   duplicate: '已有同名预设，本插件未接管。', disabled: '已撤销 OPS 增强；请重新加载插件使用原生 PTC。',
   absent: 'OPS 已移除；请重新加载插件使用原生 PTC。', unknown: '无法确认 OPS 主行的归属。',
   inactive: 'OPS 主行未能激活。主行就绪后请重新加载 REA 插件。', dependency: '请核对宿主依赖及安装状态。',
-  OPS_API: 'OPS 缺少 integration 或 diagnose 接口。', unconfigured: '未发现可连接的本机 REA。',
+  replaced: 'OPS 主行已重新加载，旧绑定失效。请结束旧会话并重新加载 REA 插件。',
+  opsLoad: '无法安全加载 OPS。请检查依赖和访问权限，未切换到原生后端。',
+  policy: '上次会话未能核实工作区、权限策略或运行环境，已拒绝启动。',
+  revoked: '会话的工作区、权限或绑定已变化，旧连接已停用。请核对当前权限和入口。',
+  sandbox: '上次会话无法启动受限进程，未改用完整权限。',
+  closing: '正在等待上一个私有连接确认退出。', unconfigured: '未发现可连接的本机 REA。',
   path: '入口不存在、已变化或路径无效。原位更新后请重新加载插件。', version: '外部 REA 与其运行器或工具接口不兼容。',
   ambiguous: '请在设置中指定唯一的 REA 启动器。', identity: '外部安装身份未通过核验。', changed: '外部安装发生变更，请重新加载。',
   connection: '私有连接未就绪，请重新检测。', disconnected: '私有连接已中断，原有状态不能恢复。',
@@ -27,9 +32,16 @@ const messages = {
   directory: '私有临时目录清理未完成，请先检查文件占用。',
   dispose: 'MCP 实例释放失败，暂不接收新任务。',
   ownership: '存在非本会话的 REA 工具或目录不完整。', ptc: '原生 PTC 或当步 SDK 不符合要求。',
-  diagnose: 'OPS 会话诊断未通过。', mcp: '私有会话初始化失败。请核对本机入口和权限后重新加载插件。',
+  diagnose: 'OPS 会话诊断未通过。请确认旧连接退出，核对 OPS 后重新加载 REA 插件。', mcp: '私有会话初始化失败。请核对本机入口和权限后重新加载插件。',
 }
 const mainNames = { active: '已启用', disabled: '已关闭', absent: '未安装或未挂载', unknown: '未确认', inactive: '未激活', conflict: '重复', legacy: '已有其他绑定' }
+const opsNames = {
+  off: '已关闭联动', missing: '未找到已安装的 OPS', unmounted: '可定位 OPS，但主行未挂载',
+  disabled: 'OPS 主行已停用', inactive: 'OPS 主行未激活', unresolved: 'OPS 模块或依赖解析失败',
+  revoked: 'OPS 已停用或移除，旧绑定失效。确认退出后请重新加载 REA 插件。',
+  api: 'OPS 导出或接口不符合要求', reload: 'OPS 主行已变化，重新加载 REA 插件后可重试联动',
+  assembled: '已装配，尚无当前会话验证', verified: '当前 REA 会话已验证', resolved: '预设未绑定',
+}
 const limits = { 'ops-ptc': '紧凑目录未准入',
   chat: '未准入工程派工', minimal: '保留救援环境', [ID]: '目标预设不重复派工' }
 const revision = raw => createHash('sha256').update(JSON.stringify(raw ?? {})).digest('hex')
@@ -70,36 +82,59 @@ const invocations = ['getSettings', 'saveSettings', 'getHealth', 'probeRuntime',
 function probeBlock(ctx, state, binding) {
   if (state.installTask) return '安装期间不能启动连接检测。'
   if (!state.live || state.cancelProbe || state.problem === 'cleanup' || [...state.sessions.values()].some(r => r.stopped)) return '尚在检测或上次关闭未确认。'
-  if (!binding || !state.bindingOk()) return '预设或入口不可用，请先核对并保存配置。'
+  if (!binding || !state.bindingOk()) return '预设或入口不可用，请先核对启动条件。'
   if (typeof ctx.get('sandbox')?.confine !== 'function') return '缺少宿主只读沙箱，不能启动连接检测。'
   return ''
 }
 
+function integrationStatus(ctx, state, main, fault, binding, verified) {
+  if (fault) return state.ops && ['absent', 'disabled', 'inactive'].includes(fault) ? 'revoked' : fault
+  if (!state.opsStatus) return state.problem ?? 'unchecked'
+  if (state.ops) {
+    if (state.faults.has('diagnose')) return 'diagnose'
+    if (!binding) return 'resolved'
+    return verified ? 'verified' : 'assembled'
+  }
+  if (!state.config.ops.enabled) return 'off'
+  if (main === 'disabled' || main === 'inactive') return main
+  if (state.opsOwner !== opsRow(ctx)?.fiber || ['disabled', 'inactive'].includes(state.opsStatus)) return 'reload'
+  return state.opsStatus
+}
+
 async function health(ctx, state, interactive) {
-  const rows = await ctx.agentPresets.list(), cfg = state.config, main = mainRow(ctx)
+  const rows = await ctx.agentPresets.list(), cfg = state.config
   const scan = await state.scan()
   const binding = await state.audit()
+  const main = mainRow(ctx), opsFault = opsProblem(ctx, state, main)
   const reaLoaded = state.runtime?.unchanged() === true
   const requiresReload = !state.installTask && cfg.presetEnabled && !!((state.runtime && (!reaLoaded || !state.bindingOk() ||
     !isDeepStrictEqual(state.runtime.argv, scan.runtime?.argv) || !isDeepStrictEqual(state.runtime.engineEnv, scan.runtime?.engineEnv))) ||
     (!state.runtime && scan.runtime))
-  const fault = state.problem ?? (binding && !state.bindingOk() ? (reaLoaded ? main : 'path') : null)
-  const manual = !!(binding && !fault && state.bindingOk())
+  const closing = [...state.sessions.values()].some(r => r.stopped)
+  const fault = state.problem ?? opsFault ?? (closing ? 'closing' : binding && !reaLoaded ? 'path' : null)
+  const manual = !!(binding && !fault && !requiresReload && state.bindingOk())
+  const liveChecks = manual ? [...state.sessions].filter(([a, r]) => r.verified && state.isReady(a)).map(([, r]) => r.verified) : []
+  const stale = !liveChecks.includes(state.last)
+  const opsStatus = integrationStatus(ctx, state, main, opsFault, binding, liveChecks.some(check => check.ops === true))
+  const module = (state.ops ? `${state.ops.version} 可解析 · ` : '') + (opsNames[opsStatus] ?? messages[opsStatus] ?? '未检测')
   const installBlock = !interactive ? '安装仅限交互式所有者设置页。' : !ctx.get('configEditor') ? '当前配置只读。' :
     state.problem === 'cleanup' ? '上次关闭未确认，请先检查私有进程。' : state.cancelProbe ? '连接检测尚未结束。' : ''
   const issues = [...state.faults.keys(), ...state.cleanupErrors.keys()]
   const reason = !cfg.presetEnabled ? '预设已关闭。' :
     issues.length ? issues.map(key => messages[key] ?? messages.dependency).join(' ') :
-    messages[fault] ?? (!manual ? '组合未就绪，请核对依赖并重启插件。' : '已具备启动条件。REA 按会话文件策略运行，受限会话需能启动宿主沙箱。')
+    messages[fault] ?? messages[state.last?.block] ?? (!manual ? '组合未就绪，请核对依赖并重启插件。' :
+      ['unresolved', 'api'].includes(opsStatus) ? `${module}。本次仅装配原生 PTC，请核对 OPS 后重新加载 REA 插件。` :
+      'REA 按会话文件策略运行，受限会话需能启动宿主沙箱。')
   return {
-    manual, binding, main: mainNames[main], module: state.ops ? `${state.ops.version} 可解析` : '未联动',
+    manual, binding, main: mainNames[main], module, opsStatus, opsVersion: state.ops?.version ?? null,
     backend: !manual ? 'blocked' : state.ops ? 'ops' : 'native',
     installer: state.installer ?? null, installBlock,
     components: scan.components.map(c => ({...c, enabled: !!(c.enabled && !installBlock)})),
     endpoint: scan.endpoint, selection: scan.selection, requiresReload,
+    entryIssue: scan.error && scan.components[0].detail !== scan.selection ? scan.components[0].detail : '',
     reason: scan.runtime?.engineProblem ? `${reason} 部分可选组件未接入，请检查对应状态。` : reason,
     reaLoaded, reaVersion: scan.components[0].version,
-    active: state.sessions.size, verified: state.last ?? null, stale: !manual || ![...state.sessions.values()].some(r => r.verified && r.verified === state.last && !r.stopped),
+    active: state.sessions.size, verified: state.last ?? null, stale,
     probe: state.probe ?? null, probeBlock: probeBlock(ctx, state, binding),
     sources: rows.map(({ id, name, broken }) => {
       const selectable = !broken && sources.includes(id)

@@ -148,7 +148,7 @@ async function verify(ctx, agent, handle, state, check) {
   if (!state.ops) return
   check.ops = false
   const result = await state.ops.diagnose(agent.ctx, agent)
-  if (result.preset !== ID || result.state !== 'ready' || result.issues.length) throw Error('diagnose')
+  if (result?.preset !== ID || result.state !== 'ready' || !Array.isArray(result.issues) || result.issues.length) throw Error('diagnose')
   check.ops = true
 }
 
@@ -166,6 +166,7 @@ export function apply(ctx, { generation }) {
     const r = records.get(a)
     return !!r?.verified && !state.problem && eligible(a, r) && r.handle.current().state === 'connected'
   }
+  state.isReady = ready
   // 限制只挂在私有预设；同级直接注册和后续按会话授权仍由执行守卫拦截。
   ctx.tools.restrict({ deny: ['cua', 'cua_run_code', 'computer_use'] })
   // 旧预设代际仍会被存活 Agent 保留；即使 Host 已卸载，也不能重新开始专项工作。
@@ -215,10 +216,17 @@ export function apply(ctx, { generation }) {
     const check = { version: state.runtime?.version, count: 0, connection: null, ownership: null, ptc: null, ops: null }
     state.last = { ...check, time: Date.now() }
     const policy = workspace(ctx, a)
-    if (!policy || !state.bindingOk() || state.problem || !registryFor(scope)) throw Error('REA：无法核实本机工作区、文件策略或运行环境。')
+    if (!policy || !state.bindingOk() || state.problem || !registryFor(scope)) {
+      state.last.block = 'policy'
+      throw Error('REA：无法核实本机工作区、文件策略或运行环境。')
+    }
+    if (state.cancelProbe || [...records.values()].some(r => r.stopped)) throw Error('REA：请等待上一个连接确认退出。')
     const parentId = a.session.header.parentSession
     const parent = parentId && ctx.agents.get(parentId)
-    if (parentId && !samePolicy(workspace(ctx, parent), policy)) throw Error('REA：父级权限或工作区不一致。')
+    if (parentId && !samePolicy(workspace(ctx, parent), policy)) {
+      state.last.block = 'policy'
+      throw Error('REA：父级权限或工作区不一致。')
+    }
     try {
       if (privateTools(ctx, a).size) throw Error('ownership')
     } catch {
@@ -246,7 +254,9 @@ export function apply(ctx, { generation }) {
         return stop(a, r)
       })
       const owner = await privateHost(a.ctx, state.runtime, policy, signal, state)
-      if (!eligible(a, r) || signal?.aborted || state.problem) { await owner.close(true); throw Error('cancelled') }
+      if (!eligible(a, r) || signal?.aborted || state.problem || state.cancelProbe || [...records.values()].some(other => other.stopped)) {
+        await owner.close(true); throw Error('cancelled')
+      }
       r.owner = owner
       check.connection = false
       r.mountAttempted = true
@@ -274,12 +284,13 @@ export function apply(ctx, { generation }) {
       if (!eligible(a, r) || r.handle.current().state !== 'connected') throw Error('cancelled')
       r.verified = state.last = { ...check, time: Date.now() }
     } catch (e) {
-      if (!r.stopped && state.live && e?.message !== 'cancelled') state.last = { ...check, time: Date.now() }
       if (e?.message === 'sandbox') {
+        if (!r.stopped && state.live) state.last = { ...check, block: 'sandbox', time: Date.now() }
         await stop(a, r)
         throw Error('REA：宿主无法为此工作区准备受限进程，未改用完整权限。')
       }
       if (!r.stopped && state.live && e?.message !== 'cancelled') {
+        state.last = { ...check, time: Date.now() }
         state.fail(check.ops === false ? 'diagnose' : check.ptc === false ? 'ptc' : check.ownership === false ? 'ownership' :
           ['connection', 'ownership', 'path'].includes(e?.message) ? e.message : 'mcp')
       }
@@ -291,7 +302,10 @@ export function apply(ctx, { generation }) {
   state.checkPermission = session => {
     for (const [a, r] of records) {
       if (r.stopped || (a.session !== session && r.parent?.session !== session)) continue
-      if (!eligible(a, r)) void stop(a, r)
+      if (!eligible(a, r)) {
+        if (r.verified && r.verified === state.last) state.last = { ...r.verified, block: 'revoked' }
+        void stop(a, r)
+      }
     }
   }
   // RC2 会先重绑父作用域再发 tools/change。仅把退役放到微任务，早于调用方

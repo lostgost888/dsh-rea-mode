@@ -15,11 +15,13 @@ const require = createRequire(import.meta.url)
 const reasons = {
   unconfigured: '未找到外部 REA。请点击安装或指定已安装的 npm 入口。',
   ambiguous: '发现多个候选。请在设置中指定唯一的 REA 启动器。',
-  path: '入口不存在、不是受支持的本机启动器，或安装路径发生重定向。',
+  path: '入口不存在、无法访问、不是受支持的本机启动器，或安装路径发生重定向。',
   identity: '安装清单、来源、启动器或运行器签名未通过核对。',
   version: '外部启动器运行环境不符合 REA 的声明，或目录不支持所需的空状态接口。',
   changed: '检测期间安装文件发生变化，请重试。',
 }
+const entryReview = '请点「重新扫描」复核；如需更换，请在设置中明确指定有效的 npm 启动器（rea.cmd）。'
+const pathErrors = /^(?:ENOENT|ENOTDIR|EISDIR|ELOOP|EACCES|EPERM)$/
 
 function file(pathname, max = Infinity) {
   if (!localPath(pathname)) throw Error('path')
@@ -120,19 +122,24 @@ export function registryRelease(lock, version) {
 
 // No client configuration is scanned. An old, owner-approved DSH stdio pair is
 // treated as a single external command, never as two editable path preferences.
-async function resolveEndpoint({ entry, previous, managed }, env, track, item) {
-  let selection, script, executable
+async function resolveEndpoint({ entry, previous, managed }, env, track, item, source) {
+  let script, executable
   if (!entry && previous && !managed) {
-    selection = '本插件原有的外部 stdio 注册'
+    source.selection = '本插件原有的外部 stdio 注册'
+    source.risk = '旧 stdio 注册依赖原有路径；移动 Node 或 REA 安装、清理相关缓存后可能失效。'
     script = installationPath(previous.scriptPath)
     executable = installationPath(previous.nodePath)
     entry = script
   } else {
     const chosen = entry ? { entry, selection: '所有者指定的 npm 入口' } :
       managed ? {entry: managed.entry, selection: '已通过官方安装流程接入的本机 REA'} : await discover(env)
+    source.selection = chosen.selection
+    if (!managed && localPath(chosen.entry) && normalize(chosen.entry).split(path.sep).some(part => part.toLowerCase() === '_npx')) {
+      source.selection += '（npm 缓存）'
+      source.risk = '此入口依赖外部 npm 缓存；清理缓存或移动 Node 后可能失效。'
+    }
     if (managed?.pointer) track(managed.pointer)
     entry = installationPath(chosen.entry)
-    selection = chosen.selection
     const layout = npmLayout(entry, await readFile(track(entry, 16384), 'utf8'))
     script = layout.script
     executable = installationPath(shimRuntime(layout.adjacent, env))
@@ -160,7 +167,7 @@ async function resolveEndpoint({ entry, previous, managed }, env, track, item) {
   if (typeof pkg.engines?.node !== 'string' || !semver.satisfies(version, pkg.engines.node)) throw Error('version')
   item.status = 'compatible'
   item.detail = `外部启动器 ${version} 符合包声明，静态目录匹配；实际协议请看连接检测。`
-  return { endpoint: entry, selection, argv: [executable, script, 'mcp'], packageDir, version: item.version }
+  return { endpoint: entry, selection: source.selection, argv: [executable, script, 'mcp'], packageDir, version: item.version }
 }
 
 export function externalRoot(dir, env) {
@@ -180,12 +187,15 @@ export async function inspectInstallation(config = {}, env = process.env) {
   const unchanged = () => {
     try { for (const [k,v] of expected) if (file(k) !== v) return false; return true } catch { return false }
   }
+  const source = {}
   let error, launch
   try {
     if (process.platform !== 'win32' || process.arch !== 'x64') throw Error('path')
     const managed = config.entry ? undefined : config.candidate?.id === 'rea' ? config.candidate : await current(managedRoot, 'rea')
-    launch = await resolveEndpoint({ ...config, managed }, env, track, item)
-  } catch (e) { error = Object.hasOwn(reasons, e.message) ? e.message : 'identity' }
+    launch = await resolveEndpoint({ ...config, managed }, env, track, item, source)
+  } catch (e) {
+    error = Object.hasOwn(reasons, e.message) ? e.message : pathErrors.test(e.code) ? 'path' : 'identity'
+  }
   const previousDir = localPath(config.previous?.scriptPath) ? dirname(dirname(config.previous.scriptPath)) : undefined
   const root = externalRoot(previousDir ?? launch?.packageDir, env)
   const extra = await detectComponents({root, packageDir: launch?.packageDir, env, managedRoot, candidate: config.candidate})
@@ -195,6 +205,9 @@ export async function inspectInstallation(config = {}, env = process.env) {
     item.status = error === 'unconfigured' ? 'missing' : error === 'version' ? 'incompatible' : 'unknown'
     item.detail = reasons[error]
   }
+  if (source.risk) item.detail += ` ${source.risk} ${entryReview}`
+  else if (error === 'unconfigured') item.detail += ` 若曾使用 npm 缓存入口，清理缓存后可能不再被发现。${entryReview}`
+  else if (source.selection && (error === 'path' || error === 'changed')) item.detail += ` ${entryReview}`
   const outside = root => [...expected.keys()].every(file => {
     const rel = path.relative(root, file)
     return path.isAbsolute(rel) || rel.startsWith('..\\')
@@ -203,6 +216,6 @@ export async function inspectInstallation(config = {}, env = process.env) {
     item.enabled = false
     item.action = '手动指定的入口不会被覆盖；请先清空入口，保存为自动检测。'
   }
-  return { error, release: extra.release, components: [item, ...extra.items], endpoint: launch?.endpoint ?? '', selection: launch?.selection ?? item.detail,
+  return { error, release: extra.release, components: [item, ...extra.items], endpoint: launch?.endpoint ?? '', selection: source.selection ?? item.detail,
     runtime: error ? null : { ...launch, unchanged, outside, engineEnv: extra.engineEnv, engineProblem: extra.engineProblem } }
 }

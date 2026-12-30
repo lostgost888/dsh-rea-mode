@@ -27,6 +27,7 @@ const hook = registerHooks({ resolve(name, context, next) {
 } })
 const { apply, generations } = await import('../src/rea-session.js')
 const { mountSettings } = await import('../src/settings.js')
+const { resolveOps, opsProblem } = await import('../src/ops.js')
 const { apply: mountPtc } = await import('../presets/ptc.js')
 hook.deregister()
 
@@ -89,9 +90,13 @@ function fixture(options = {}) {
   const source = { getAll: a => [...ops, ...(definitions.get(a) ?? [])], get: (name,a) => source.getAll(a).find(d => d.name === name) }
   const layer = { admits: () => true, candidates: a => new Map(source.getAll(a).map(d => [d.name,d])) }
   const shadow = new Map()
+  const rows = options.native ? [] : [{ id: 'include:dsh-ops', options: { name: 'dsh-ops' }, fiber: { state: 2 } }]
+  state.opsOwner = rows[0]?.fiber
+  state.opsStatus = options.native ? 'missing' : 'loaded'
+  state.bindingOk = () => !opsProblem(ctx, state)
   const ctx = { fiber: {}, get, isolate: isolate(), effect() {}, on() {},
     source, entry: { name: 'run_code' },
-    loader: { entries: () => options.native ? [] : [{ id: 'include:dsh-ops', options: { name: 'dsh-ops' }, fiber: { state: 2 } }] },
+    loader: { entries: () => rows },
     agentPresets: { list: () => [] }, agents: { get: id => agents.get(id), list: () => agents.values() },
     tools: { guard(fn) { state.checkExecution = fn }, restrict({deny}) { state.hidden = deny }, getRegistration: source.get,
       layers: { global: { candidates: () => shadow }, chainLayers: () => [layer] },
@@ -117,6 +122,115 @@ function fixture(options = {}) {
   }
   return { state, calls, rpc, agent, definitions, shadow, ctx, services }
 }
+
+test('OPS 关闭、停用或未激活不加载增强；重复、未知和已有绑定不能降级', async () => {
+  const { ctx } = fixture(), rows = ctx.loader.entries(), row = rows[0]
+  assert.equal((await resolveOps(ctx, false)).status, 'off')
+  row.disabled = true
+  assert.equal((await resolveOps(ctx, true)).status, 'disabled')
+  row.disabled = false; row.fiber.state = 3
+  assert.equal((await resolveOps(ctx, true)).status, 'inactive')
+  rows.push({ ...row, disabled: true })
+  await assert.rejects(resolveOps(ctx, false), /conflict/)
+  rows.pop(); row.id = 'other'
+  await assert.rejects(resolveOps(ctx, true), /unknown/)
+  row.options.config = { presets: { rea: {} } }
+  await assert.rejects(resolveOps(ctx, true), /legacy/)
+})
+
+test('OPS 无主行只定位清单，缺依赖、缺导出分开提示；访问被拒不伪装成原生回退', async () => {
+  const { ctx, state, rpc } = fixture({ native: true }), rows = ctx.loader.entries()
+  let failure, exports, imports = 0
+  const hooks = registerHooks({ resolve(name, context, next) {
+    if (name === 'dsh-ops/package.json') {
+      if (failure === 'missing') throw Object.assign(Error('private-path'), { code: 'MODULE_NOT_FOUND' })
+      return { shortCircuit: true, url: new URL('../package.json', import.meta.url).href }
+    }
+    if (name === 'dsh-ops/integration') {
+      imports++
+      if (failure) throw Object.assign(Error('private-path'), { code: failure })
+      return { shortCircuit: true, url: `data:text/javascript,${encodeURIComponent(exports)}` }
+    }
+    return next(name, context)
+  } })
+  try {
+    failure = 'missing'
+    assert.equal((await resolveOps(ctx, true)).status, 'missing')
+    failure = null
+    assert.equal((await resolveOps(ctx, true)).status, 'unmounted')
+    assert.equal(imports, 0)
+    rows.push({ id: 'include:dsh-ops', options: { name: 'dsh-ops' }, fiber: { state: 2 } })
+    for (const [code, status] of [['ERR_MODULE_NOT_FOUND', 'unresolved'], ['ERR_PACKAGE_PATH_NOT_EXPORTED', 'api'], [null, 'api']]) {
+      failure = code; exports = 'export function integration() {}'
+      const result = await resolveOps(ctx, true)
+      assert.equal(result.status, status); assert.ok(!result.api)
+      state.opsStatus = status; state.opsOwner = rows[0].fiber
+      const h = await rpc.getHealth()
+      assert.equal(h.backend, 'native'); assert.equal(h.opsStatus, status)
+      assert.match(h.module, status === 'api' ? /接口/ : /解析失败/)
+      assert.doesNotMatch(JSON.stringify(h), /private-path/)
+    }
+    failure = 'EACCES'
+    await assert.rejects(resolveOps(ctx, true))
+    failure = null; exports += '; export function diagnose() {}'
+    const ok = await resolveOps(ctx, true)
+    assert.equal(ok.status, 'loaded'); assert.equal(typeof ok.api.diagnose, 'function')
+  } finally { hooks.deregister() }
+})
+
+test('已装配不等于实测，主行重载时旧会话当场失效，不切换原生后端', async () => {
+  const { ctx, state, agent, rpc } = fixture(), a = agent('a')
+  assert.equal((await rpc.getHealth()).opsStatus, 'assembled')
+  await state.startSession(a)
+  assert.equal((await rpc.getHealth()).opsStatus, 'verified')
+  ctx.loader.entries()[0].fiber = { state: 2 }
+  assert.ok(state.checkExecution({agent:a, name:'run_code'}))
+  const h = await rpc.getHealth()
+  assert.equal(h.opsStatus, 'replaced'); assert.equal(h.backend, 'blocked')
+  assert.ok(h.stale && h.requiresReload); assert.match(h.reason, /重新加载/)
+  await state.syncSessions(); assert.equal(state.sessions.size, 0)
+})
+
+test('已接入后停用 OPS 不同于初始关闭；手动入口失效提示可直接用于复核', async () => {
+  const {ctx, state, rpc} = fixture()
+  ctx.loader.entries()[0].disabled = true
+  const h = await rpc.getHealth()
+  assert.equal(h.opsStatus,'revoked'); assert.equal(h.backend,'blocked')
+  assert.ok(h.probeBlock && h.requiresReload)
+  const native = fixture({native:true})
+  native.state.scan = async () => ({error:'path', components:[{detail:'入口失效，请重新扫描'}], endpoint:'',selection:'旧 stdio'})
+  const stale = await native.rpc.getHealth()
+  assert.equal(stale.backend,'blocked'); assert.equal(stale.entryIssue,'入口失效，请重新扫描')
+})
+
+test('等待关闭回执时不允许新建第二份；确认退出后才可启动', async () => {
+  const receipt = Promise.withResolvers()
+  const {state, agent, rpc, calls} = fixture({dispose: () => receipt.promise})
+  const a = agent('a'), b = agent('b')
+  await state.startSession(a)
+  const closing = a.stop()
+  await assert.rejects(state.startSession(b), /确认退出/)
+  assert.equal((await rpc.getHealth()).backend,'blocked')
+  assert.equal(calls.filter(([key])=>key==='mount').length,1)
+  receipt.resolve({closeConfirmed:true}); await closing
+  await state.startSession(b); await b.stop()
+  assert.equal(calls.filter(([key])=>key==='mount').length,2)
+})
+
+test('OPS 返回不完整的诊断不是成功；权限不明或退出未确认时不报告正常回退', async () => {
+  const bad = fixture({ diagnose: async () => ({ preset: 'rea', state: 'ready', issues: {} }) })
+  await assert.rejects(bad.state.startSession(bad.agent('bad')))
+  assert.equal((await bad.rpc.getHealth()).opsStatus, 'diagnose')
+  const {state, agent, rpc, services} = fixture({native:true, dispose: () => ({closeConfirmed:false})})
+  const a = agent('a'), policy = services.sandboxPolicy
+  delete services.sandboxPolicy
+  await assert.rejects(state.startSession(a))
+  assert.match((await rpc.getHealth()).reason, /权限|策略/)
+  services.sandboxPolicy = policy
+  await state.startSession(a); await a.stop()
+  const h = await rpc.getHealth()
+  assert.equal(h.backend, 'blocked'); assert.match(h.reason, /退出未确认/)
+})
 
 test('原生 PTC 独立工作，跳过 OPS 诊断，权限与私有连接不降级', async () => {
   const {state,agent,rpc}=fixture({native:true,sdk:'tools.read() tools.pwsh() tools.mcp__rea__binary_session()'})
@@ -157,7 +271,7 @@ test('底层同名被遮蔽或层视图消失时，撤回在线会话，不自�
 
 test('父级权限或预设、当前工作目录变化后旧连接不再生效', async () => {
   for (const change of ['parent','preset','cwd']) {
-    const { state, agent, services, calls } = fixture()
+    const { state, agent, services, calls, rpc } = fixture()
     const p = agent('p'), a = agent('a')
     p.ctx.parent = { preset: 'standard' }
     a.session.header = { parentSession: p.id, cwd: p.session.header.cwd }
@@ -168,6 +282,7 @@ test('父级权限或预设、当前工作目录变化后旧连接不再生效',
     state.checkPermission(change === 'cwd' ? a.session : p.session)
     assert.ok(state.checkExecution({agent:a,name:'run_code'}))
     await state.closeSessions(); await state.syncSessions()
+    assert.equal((await rpc.getHealth()).verified.block, 'revoked')
     assert.equal(state.sessions.size, 0); assert.equal(calls.filter(([k]) => k === 'mount').length,1)
   }
 })
@@ -184,9 +299,11 @@ test('双会话独立只读封装，跨会话工具拒绝；重叠关闭只清�
   assert.equal((await rpc.getHealth()).stale, false)
   await Promise.all([b.stop(), state.syncSessions()])
   assert.equal((await rpc.getHealth()).stale, true)
+  assert.equal((await rpc.getHealth()).opsStatus, 'verified') // 最近一次结果过期，另一条会话仍然有效。
   assert.equal(state.sessions.size, 1)
   assert.deepEqual(calls.slice(4), [['dispose'], ['owner'], ['rm', second]])
   await a.stop(); assert.deepEqual(calls.at(-1), ['rm', first]); assert.ok(!state.problem)
+  assert.equal((await rpc.getHealth()).opsStatus, 'assembled')
 })
 
 test('会话结束时同步发起唯一一次实例关闭，不落后于宿主级联释放', async () => {

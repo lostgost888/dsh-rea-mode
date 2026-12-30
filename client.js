@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       manual: ['REA 会话启动条件', 'REA session readiness'],
       available: ['具备启动条件', 'Ready to start'],
       unavailable: ['未就绪', 'Not ready'],
+      denied: ['预设已就绪，最近的会话受阻', 'Preset ready; the last session was blocked'],
       unknown: ['未知', 'Unknown'],
       dispatch: ['专用派发', 'Dedicated dispatch'],
       effective: ['已挂载来源 {effective} 项 / 已选 {selected} 项', '{effective} sources attached / {selected} selected in saved settings'],
@@ -71,7 +72,7 @@ window.__ModuleLoader__.load({
       entryHint: ['留空自动查找。也可指定官方 npm 生成的 rea.cmd 绝对路径。不要填写 Node、脚本或命令。', 'Leave blank for automatic detection or enter the absolute path to an npm-generated rea.cmd. Do not enter Node, a script, or a command.'],
       auto: ['自动查找', 'Detect automatically'],
       endpoint: ['已解析入口', 'Resolved entry'],
-      reload: ['检测到变化。请重新加载 REA 插件后再检测连接；不会自动运行变动的入口。', 'A change was detected. Reload the REA plugin before checking the connection. The changed entry will not run automatically.'],
+      reload: ['入口或绑定已变化。请核对状态，结束旧会话并重新加载 REA 插件后再检测连接。', 'The entry or binding changed. Check its status, end old sessions, and reload the REA plugin before testing the connection.'],
       permission: ['仅使用可信入口。REA 遵循会话文件策略，不自动提权。文件沙箱不隔离网络，受限会话中的临时写入可能失败。', 'Use a trusted entry only. REA follows the session file policy without elevation. The file sandbox does not isolate the network and may block temporary writes.'],
       connection: ['启动本地连接检测', 'Start local connection check'],
       probing: ['正在检测本地连接…', 'Checking the local connection…'],
@@ -90,7 +91,7 @@ window.__ModuleLoader__.load({
       passed: ['通过', 'Passed'],
       failed: ['未通过', 'Failed'],
       ops: ['OPS 联动（可选）', 'OPS integration (optional)'],
-      opsHint: ['默认联动。OPS 未安装、停用或关闭联动时，REA 使用原生 PTC。下方开关仅设置偏好，不修改 OPS 主配置。', 'Integration is on by default. REA uses native PTC if OPS is missing, disabled or turned off here. These preferences do not change the main OPS configuration.'],
+      opsHint: ['联动默认开启。装配时未安装、停用或关闭联动可使用原生 PTC；已启动的会话不会自动切换后端。下方开关不修改 OPS 主配置。', 'Integration is on by default. Native PTC can be used if OPS is absent or disabled at setup. Running sessions never switch backends automatically. These switches do not change the main OPS configuration.'],
       backend: ['当前后端', 'Current backend'],
       native: ['原生 PTC', 'Native PTC'],
       blocked: ['已阻止启动', 'Blocked'],
@@ -99,7 +100,21 @@ window.__ModuleLoader__.load({
       shell: ['启用 OPS Bash', 'Enable OPS Bash'],
       discovery: ['启用按需加载', 'Enable on-demand loading'],
       main: ['OPS 主行', 'Main OPS entry'],
-      module: ['OPS 模块解析', 'OPS module resolution'],
+      module: ['OPS 联动状态', 'OPS integration status'],
+      ops_off: ['已在 REA 设置中关闭联动', 'Integration is off in REA settings'],
+      ops_missing: ['未找到已安装的 OPS', 'No OPS installation found'],
+      ops_unmounted: ['已找到 OPS，主行未挂载', 'OPS found, main entry not mounted'],
+      ops_disabled: ['OPS 主行已停用', 'Main OPS entry disabled'],
+      ops_revoked: ['OPS 已停用或移除，旧绑定失效。确认退出后，如需增强请先恢复 OPS，再重新加载 REA 插件。', 'OPS is no longer active. The old binding is invalid. Confirm shutdown, restore OPS if needed, then reload the REA plugin.'],
+      ops_inactive: ['OPS 主行未激活', 'Main OPS entry inactive'],
+      ops_unresolved: ['OPS 模块或依赖解析失败。请检查安装并重新加载 REA 插件。', 'OPS or a dependency could not be resolved. Check the installation and reload the REA plugin.'],
+      ops_api: ['OPS 未提供所需接口。请核对兼容性并重新加载 REA 插件。', 'Required OPS API unavailable. Check compatibility and reload the REA plugin.'],
+      ops_resolved: ['模块可解析，预设未绑定', 'Module resolved, preset not bound'],
+      ops_assembled: ['已装配，尚无当前会话验证', 'Configured, not verified in a current session'],
+      ops_verified: ['已有活动 REA 会话通过验证', 'Verified in an active REA session'],
+      ops_replaced: ['主行已替换，旧绑定失效。请重新加载 REA 插件。', 'Main entry replaced. Reload the REA plugin to renew the binding.'],
+      ops_reload: ['主行已变化，重新加载 REA 插件可重试联动', 'Main entry changed. Reload the REA plugin to retry integration.'],
+      ops_diagnose: ['REA 会话的 OPS 诊断失败。确认退出并检查 OPS 后重新加载 REA 插件。', 'OPS diagnostics failed. Confirm shutdown, check OPS, then reload the REA plugin.'],
       binding: ['预设绑定', 'Preset binding'],
       bound: ['已绑定', 'Bound'],
       unbound: ['未绑定', 'Not bound'],
@@ -320,6 +335,9 @@ window.__ModuleLoader__.load({
         const probeText = !isCheck(probe) ? (health ? t('unchecked') : t('unknown')) :
           `${t(probe.ok ? 'passed' : 'failed')} · ${checkText(probe)}${health?.requiresReload || !health?.endpoint ? ` · ${t('probeStale')}` : ''}`
         const stateLine = (key, value) => h('div', { key, style: line }, h('strong', null, t(key)), h('span', null, value))
+        const opsKey = `ops_${health?.opsStatus}`
+        const opsText = Object.hasOwn(labels, opsKey) ? [health.opsVersion, t(opsKey)].filter(Boolean).join(' · ') : health?.module ?? t('unknown')
+        const backend = health?.backend === 'ops' ? 'OPS' : t(health?.backend ?? 'unknown')
         const editSource = (id, enabled) => change(config => ({ ...config, allowedSourcePresets: enabled
           ? [...new Set([...config.allowedSourcePresets, id])] : config.allowedSourcePresets.filter(value => value !== id) }))
         const unavailableEdit = !!health && [...new Set([...savedSources, ...pendingSources])].some(id =>
@@ -352,8 +370,8 @@ window.__ModuleLoader__.load({
               button('refresh', model.refresh, !!busy)),
             note('refreshHint'),
             health?.refreshed && note('snapshotTime', { time: new Date(health.refreshed).toLocaleString(language) }),
-            stateLine('manual', t(health ? health.manual ? 'available' : 'unavailable' : 'unknown')),
-            stateLine('backend', health?.backend === 'ops' ? 'OPS' : t(health?.backend ?? 'unknown')),
+            stateLine('manual', t(!health ? 'unknown' : !health.manual ? 'unavailable' : health.verified?.block ? 'denied' : 'available')),
+            stateLine('backend', backend),
             health?.requiresReload && note('reload', undefined, { role: 'alert' }),
             health?.reason && h('p', { style: hint }, health.reason),
             stateLine('dispatch', !health ? t('unknown') : !host.config.dispatchEnabled ? t('dispatchOff') :
@@ -377,14 +395,15 @@ window.__ModuleLoader__.load({
               h('span', { style: hint }, t('entryHint'))),
             stateLine('endpoint', health ? health.endpoint || t('missing') : t('unknown')),
             health?.selection && h('p', { style: hint }, health.selection),
+            health?.entryIssue && h('p', { style: hint, role: 'status' }, health.entryIssue),
             stateLine('reaVersion', health ? `${health.reaVersion || t('unknown')} · ${t(health.reaLoaded ? 'loaded' : 'notLoaded')}` : t('unknown')),
             note('permission'),
             stateLine('verified', !health ? t('unknown') : !health.verified ? t('unchecked') :
-              `MCP ${outcome(health.verified.connection)} · ${t('ownership')} ${outcome(health.verified.ownership)} · PTC ${outcome(health.verified.ptc)} · OPS ${health.verified.ops === null ? t('notUsed') : outcome(health.verified.ops)} · REA ${health.verified.version || t('unknown')} · ${checkText(health.verified)}${health.stale || health.requiresReload ? ` · ${t('stale')}` : ''}`),
-            health && (!health.verified || health.stale) && note('sessionHint'),
+              `MCP ${outcome(health.verified.connection)} · ${t('ownership')} ${outcome(health.verified.ownership)} · PTC ${outcome(health.verified.ptc)} · OPS ${health.verified.ops === null && !health.opsVersion ? t('notUsed') : outcome(health.verified.ops)} · REA ${health.verified.version || t('unknown')} · ${checkText(health.verified)}${health.stale || health.requiresReload ? ` · ${t('stale')}` : ''}`),
+            health?.manual && !health.verified?.block && health.active === 0 && note('sessionHint'),
             h('div', { role: 'status', 'aria-atomic': true }, stateLine('probe', probeText)), note('probeHint'),
-            health && (draft ? note('probeNeedsSave') : health.probeBlock ? h('p', { style: hint }, health.probeBlock) :
-              !health.endpoint ? note('probeNeedsEntry') : null),
+            health && (draft ? note('probeNeedsSave') : !health.endpoint ? note('probeNeedsEntry') :
+              health.probeBlock ? h('p', { style: hint }, health.probeBlock) : null),
             button('connection', model.probe, !canProbe(state))),
           h('div', { ref: sectionRef, tabIndex: -1, role: 'group', 'aria-label': t('components') },
             !health && installing && note('installUnknown', { id: state.tracking }, { role: 'status' }),
@@ -397,7 +416,7 @@ window.__ModuleLoader__.load({
               h('p', { style: hint }, job.message),
               installing && h('progress', { 'aria-label': t('running'), style: { width: '100%', accentColor: token('brand-primary') } })),
             ...health.components.map(componentRow))),
-          group('ops', note('opsHint'), stateLine('main', health?.main ?? t('unknown')), stateLine('module', health?.module ?? t('unknown')),
+          group('ops', note('opsHint'), stateLine('main', health?.main ?? t('unknown')), stateLine('module', `${backend} · ${opsText}`),
             c && OPS.map(key => h(React.Fragment, { key }, checkbox(t(key), c.ops[key], locked || (key !== 'enabled' && !c.ops.enabled),
               enabled => change(config => ({ ...config, ops: { ...config.ops, [key]: enabled } })))))),
           c && group('sources',

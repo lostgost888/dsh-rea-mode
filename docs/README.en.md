@@ -12,11 +12,11 @@ Start an **REA** session in [DeepSeek Harness (DSH)](https://github.com/deepseek
 
 ## Get started
 
-Enter `@lostgost/dsh-rea-mode` in **Plugins → Add plugin**, then install and enable it. To install a specific version, enter `@lostgost/dsh-rea-mode@0.4.0`.
+Enter `@lostgost/dsh-rea-mode` in **Plugins → Add plugin**, then install and enable it. To pin a version, check the [published versions on npm](https://www.npmjs.com/package/@lostgost/dsh-rea-mode?activeTab=versions). `@lostgost/dsh-rea-mode@0.4.1` works only after that version is published.
 
 1. Open **Settings → REA analysis mode → Local components**. If REA is missing, select **Install**, review the source and confirm both in DSH and in the local dialog.
 2. Select **Start local connection check**. This tests the local connection without calling a model.
-3. Start a new session with the **REA** preset. Return to Settings and select **Rescan** to see the session check results.
+3. Start a new session with the **REA** preset. Return to Settings and select **Rescan** to see the session check results. If you use OPS, check both **Current backend** and **OPS integration status**. A configured integration is not yet a verified session.
 
 **Enable cross-mode dispatch** is on by default, with `standard`, `ptc`, and `cordis` selected as sources. Change the selection or turn off delegation under **Dispatch sources**. Only eligible, authorized root sessions get the `subagent_rea` entry. **The plugin selects the REA preset. DSH handles the model and reasoning effort.** [How delegation works](DETAIL.en.md#sessions-and-delegation)
 

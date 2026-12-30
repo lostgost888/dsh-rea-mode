@@ -63,6 +63,20 @@ test('设置页注册双语标签，重连只读取配置与组件，不启动�
   for (const item of health.components) assert.ok(labels.zh[item.status] && labels.en[item.status])
 })
 
+test('刷新保留后端和独立的 OPS 诊断，双语区分原生回退、装配、会话验证与失效', async () => {
+  const { model, health, labels, snapshot, calls } = fixture()
+  for (const [backend, states] of Object.entries({native:['off','missing','unmounted','disabled','inactive','api','unresolved','reload'],
+    ops:['assembled','verified'], blocked:['resolved','diagnose','replaced','revoked']})) {
+    for (const opsStatus of states) {
+      Object.assign(health, { backend, opsStatus })
+      await model.refresh()
+      assert.equal(snapshot().health.opsStatus, opsStatus); assert.equal(snapshot().health.backend, backend)
+      for (const lang of ['zh','en']) assert.ok(labels[lang][`ops_${opsStatus}`])
+    }
+  }
+  assert.ok(calls.every(([k]) => k === 'getSettings' || k === 'getHealth'))
+})
+
 test('留空自动选择也可以显式探测；忙碌期间不重复启动，失败与真实会话分开', async () => {
   const { model, api, calls, snapshot } = fixture()
   await model.refresh()

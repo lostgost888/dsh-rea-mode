@@ -1,9 +1,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import syncFs from 'node:fs'
 import fs from 'node:fs/promises'
 import { createHash } from 'node:crypto'
+import { syncBuiltinESMExports } from 'node:module'
 import { win32 as path } from 'node:path'
 import { detectComponents } from '../src/components.js'
+import { inspectInstallation } from '../src/discovery.js'
 
 // 内存安装树；单测不接触用户环境中的安装、清单或临时目录。
 const root = 'Q:\\external\\rea', packageDir = root + '\\rea-agents', dir = root + '\\engines'
@@ -19,16 +22,21 @@ function fixture(t) {
     files.set(name, body)
     for (let p = path.dirname(name); p !== path.dirname(p); p = path.dirname(p)) folders.add(p)
   }
-  t.mock.method(fs, 'lstat', async p => {
-    if (!files.has(p) && !folders.has(p)) throw Object.assign(Error('missing'), { code: 'ENOENT' })
+  const lstat = (p, { throwIfNoEntry = true } = {}) => {
+    if (!files.has(p) && !folders.has(p)) {
+      if (throwIfNoEntry) throw Object.assign(Error(`missing: ${p}`), { code: 'ENOENT' })
+      return
+    }
     return { size: files.get(p)?.length, isFile: () => files.has(p), isDirectory: () => folders.has(p), isSymbolicLink: () => links.has(p) }
-  })
+  }
+  t.mock.method(fs, 'lstat', async p => lstat(p))
   t.mock.method(fs, 'realpath', async p => p)
-  t.mock.method(fs, 'readdir', async p => [...folders, ...files.keys()].filter(x => path.dirname(x) === p).map(x => path.basename(x)))
+  t.mock.method(fs, 'readdir', async (p, options) => [...folders, ...files.keys()].filter(x => path.dirname(x) === p)
+    .map(x => options?.withFileTypes ? { name: path.basename(x), isDirectory: () => folders.has(x) } : path.basename(x)))
   t.mock.method(fs, 'readFile', async p => files.get(p))
   t.mock.method(fs, 'open', async p => ({ createReadStream: () => [files.get(p)], close() {} }))
   const save = obj => put(dir + '\\rea-ops.json', JSON.stringify(obj))
-  return { put, save, links }
+  return { put, save, links, lstat, remove: p => files.delete(p) }
 }
 function installed(t) {
   const f = fixture(t), { put, save } = f
@@ -111,4 +119,85 @@ test('非法配置不回显、不注入，空安装不报故障', async t => {
   assert.equal(result.engineProblem, true)
   assert.deepEqual(result.engineEnv, {})
   assert.doesNotMatch(JSON.stringify(result), /secret/)
+})
+
+function entryFixture(t) {
+  const f = fixture(t)
+  t.mock.method(syncFs, 'lstatSync', f.lstat)
+  t.mock.method(syncFs.realpathSync, 'native', p => p)
+  const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+  const arch = Object.getOwnPropertyDescriptor(process, 'arch')
+  Object.defineProperties(process, { platform: { value: 'win32' }, arch: { value: 'x64' } })
+  syncBuiltinESMExports()
+  t.after(() => {
+    t.mock.restoreAll()
+    syncBuiltinESMExports()
+    Object.defineProperties(process, { platform, arch })
+  })
+  return f
+}
+
+const legacy = {
+  scriptPath: path.normalize('Q:/private-fixture/rea/node_modules/rea-agents/scripts/rea.mjs'),
+  nodePath: path.normalize('Q:/private-fixture/node/node.exe'),
+}
+const cacheEnv = { LOCALAPPDATA: 'Q:/private-fixture/local' }
+const cacheDir = path.join(cacheEnv.LOCALAPPDATA, 'npm-cache', '_npx', '0123456789abcdef', 'node_modules', '.bin')
+const cacheShim = path.join(cacheDir, 'rea.cmd')
+const npmShim = [
+  'IF EXIST "%dp0%/node.exe" (', 'SET "_prog=%dp0%/node.exe"', 'SET "_prog=node"',
+  '"%_prog%"  "%dp0%/../rea-agents/scripts/rea.mjs" %*',
+].join('\n')
+
+function assertPathFailure(scan) {
+  assert.equal(scan.error, 'path')
+  assert.equal(scan.runtime, null)
+  assert.equal(scan.endpoint, '')
+  assert.match(scan.components[0].detail, /入口不存在/)
+  assert.match(scan.components[0].detail, /重新扫描.*指定.*启动器/)
+  assert.doesNotMatch(JSON.stringify([scan.selection, scan.components[0]]), /private-fixture/)
+}
+
+test('旧 stdio 的脚本或 Node 移走后提示路径失效，也不回退到自动发现', async t => {
+  const { put } = entryFixture(t)
+  put(cacheShim, '不应读取的下一来源')
+  for (const file of [null, legacy.scriptPath]) {
+    if (file) put(file)
+    const scan = await inspectInstallation({ previous: legacy }, cacheEnv)
+    assertPathFailure(scan)
+    assert.match(scan.selection, /原有的外部 stdio/)
+    assert.match(scan.components[0].detail, /移动 Node/)
+  }
+})
+
+test('自动发现的缓存入口缺目标文件不误报身份，重扫可见真实身份不符或已清理', async t => {
+  const { put, remove } = entryFixture(t)
+  put(cacheShim, npmShim)
+  put(path.join(cacheDir, 'node.exe'))
+  const scan = await inspectInstallation({}, cacheEnv)
+  assertPathFailure(scan)
+  assert.match(scan.selection, /npm 缓存/)
+  assert.match(scan.components[0].detail, /清理缓存/)
+
+  put(cacheShim, '伪造启动器')
+  const identity = await inspectInstallation({}, cacheEnv)
+  assert.equal(identity.error, 'identity')
+  assert.equal(identity.runtime, null)
+  assert.match(identity.components[0].detail, /签名未通过核对/)
+  assert.doesNotMatch(identity.components[0].detail, /入口不存在|private-fixture/)
+
+  remove(cacheShim)
+  const cleared = await inspectInstallation({}, cacheEnv)
+  assert.equal(cleared.error, 'unconfigured')
+  assert.equal(cleared.runtime, null)
+  assert.match(cleared.components[0].detail, /若曾使用 npm 缓存入口.*重新扫描/)
+})
+
+test('手动指定的缓存入口失效时优先于旧 stdio 并保留手动来源', async t => {
+  entryFixture(t)
+  const scan = await inspectInstallation({ entry: cacheShim, previous: legacy }, cacheEnv)
+  assertPathFailure(scan)
+  assert.match(scan.selection, /所有者指定.*缓存/)
+  assert.match(scan.components[0].detail, /清理缓存/)
+  assert.equal(scan.components[0].enabled, false)
 })

@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "REA analysis mode",
-    "description": "Isolates MCP connections for the REA preset and supports scoped delegation. Uses OPS by default or native PTC if OPS is absent or disabled. Start official component installations or updates from settings after confirmation."
+    "description": "Isolates MCP connections per REA session and supports controlled delegation. Uses native PTC with optional OPS tools. Check readiness, integration status and session verification in Settings, or confirm component installation and updates."
   }
 }
