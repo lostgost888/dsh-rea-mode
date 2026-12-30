@@ -1,4 +1,4 @@
-"""Read-only release check. No credentials, upload, tag creation or live publish."""
+"""Build a reviewable candidate or verify an existing release. Never publish here."""
 import base64
 import hashlib
 import json
@@ -7,7 +7,6 @@ import re
 import subprocess
 import sys
 import tarfile
-import tempfile
 from pathlib import Path
 from urllib.request import urlopen
 
@@ -116,42 +115,59 @@ def fetch(url):
 
 
 def rehearse(version, allowed):
-    with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as tmp:
-        packed, = npm('pack', '--pack-destination', tmp)
-        filename = packed['filename']
-        check(filename == f'lostgost-{SLUG}-{version}.tgz', 'Wrong archive name')
-        archive = Path(tmp) / filename
-        blob = archive.read_bytes()
-        sha = hashlib.sha256(blob).hexdigest()
-        sri = 'sha512-' + base64.b64encode(hashlib.sha512(blob).digest()).decode()
-        seen = set()
-        with tarfile.open(archive, 'r:gz') as tar:
-            for member in tar:
-                name = member.name.removeprefix('package/')
-                check(member.isfile() and member.name == 'package/' + name and name in allowed
-                      and name not in seen, 'Invalid, unexpected or duplicate archive member')
-                check(tar.extractfile(member).read() == (ROOT / name).read_bytes(), 'Packed bytes differ: ' + name)
-                seen.add(name)
-        check(seen == allowed, 'Incomplete archive')
-        simulation = npm('publish', '--dry-run', '--access=public', '--tag=latest', str(archive))
-        for meta in (packed, simulation[NAME]):
-            check(meta['name'] == NAME and meta['version'] == version and meta['integrity'] == sri
-                  and meta['size'] == len(blob) and meta['entryCount'] == len(seen), 'Archive metadata mismatch')
-        check(archive.read_bytes() == blob, 'Archive changed during dry-run')
+    expected = json.loads((ROOT / '.github/release.json').read_text('utf-8'))
+    check(expected['version'] == version, 'Release approval does not match the manifest')
+    directory = Path(os.environ['RUNNER_TEMP']) / 'verified-package'
+    directory.mkdir()
+    filename = f'lostgost-{SLUG}-{version}.tgz'
+    archive = directory / filename
+    url = f'https://github.com/{REPO}/releases/download/v{version}/{filename}'
+    release = os.environ['GITHUB_EVENT_NAME'] == 'release'
+    if release:
+        # Never rebuild at publication time. Verify the exact public asset against Git.
+        archive.write_bytes(fetch(url))
+    else:
+        packed, = npm('pack', '--pack-destination', str(directory))
+        check(packed['filename'] == filename and packed['integrity'] == expected['integrity'],
+              'Candidate differs from the approved archive')
+    blob = archive.read_bytes()
+    sha = hashlib.sha256(blob).hexdigest()
+    sri = 'sha512-' + base64.b64encode(hashlib.sha512(blob).digest()).decode()
+    check(expected == dict(version=version, size=len(blob), sha256=sha, integrity=sri),
+          'Unapproved archive digest or size')
+    seen = set()
+    with tarfile.open(archive, 'r:gz') as tar:
+        for member in tar:
+            name = member.name.removeprefix('package/')
+            check(member.isfile() and member.name == 'package/' + name and name in allowed
+                  and name not in seen, 'Invalid, unexpected or duplicate archive member')
+            check(tar.extractfile(member).read() == (ROOT / name).read_bytes(), 'Packed bytes differ: ' + name)
+            seen.add(name)
+    check(seen == allowed, 'Incomplete archive')
+    meta = npm('publish', '--dry-run', '--access=public', '--tag=latest', str(archive))[NAME]
+    check(meta['name'] == NAME and meta['version'] == version and meta['integrity'] == sri
+          and meta['size'] == len(blob) and meta['entryCount'] == len(seen), 'Archive metadata mismatch')
+    check(archive.read_bytes() == blob, 'Archive changed during dry-run')
 
     # Read public metadata only. An existing version is never a publish candidate.
     doc = json.loads(fetch(REGISTRY + NAME.replace('/', '%2f')))
-    check(doc['name'] == NAME, 'Wrong registry package')
+    check(doc['name'] == NAME and isinstance(doc.get('versions'), dict) and doc['versions'],
+          'Wrong registry package or missing version history')
     previous = doc['versions'].get(version)
-    if previous:
+    if version in doc['versions']:
         check(previous['dist']['integrity'] == sri, 'Published version differs; bump the version')
-        check(fetch(f'https://github.com/{REPO}/releases/download/v{version}/{filename}') == blob,
-              'GitHub Release differs from rehearsal')
+        check(release or fetch(url) == blob, 'GitHub Release differs from rehearsal')
         check(fetch(f'{REGISTRY}{NAME}/-/{SLUG}-{version}.tgz') == blob, 'npm download differs from rehearsal')
         status = 'Already published: identical GitHub and npm bytes. No re-publish.'
     else:
-        status = 'Version absent from the public index. Dry-run only; not published.'
-    summary = (f'### Dry-run only: {NAME}@{version}\n\n{status}\n\n'
+        latest = doc['dist-tags']['latest']
+        check(re.fullmatch(r'\d+\.\d+\.\d+', latest) and
+              tuple(map(int, version.split('.'))) > tuple(map(int, latest.split('.'))),
+              'Do not roll the latest dist-tag back to an older version')
+        status = 'Release asset verified.' if release else 'Candidate built. Dry-run only.'
+    with Path(os.environ['GITHUB_OUTPUT']).open('a', encoding='utf-8') as output:
+        output.write(f'publish={str(release and previous is None).lower()}\nversion={version}\nsha256={sha}\n')
+    summary = (f'### Verified archive: {NAME}@{version}\n\n{status}\n\n'
                f'- `{filename}`: {len(seen)} files, {len(blob)} bytes\n'
                f'- SHA-256: `{sha}`\n- npm integrity: `{sri}`\n')
     print(summary)

@@ -1,4 +1,4 @@
-name: Release rehearsal (no publish)
+name: Build candidate or publish verified release
 
 on:
   release:
@@ -10,23 +10,32 @@ on:
         required: true
         type: string
 
-# Phase 1: no OIDC, credentials, asset uploads or registry writes.
 permissions:
   contents: read
+
+concurrency:
+  group: dsh-rea-mode-${{ github.event_name }}-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
 
 jobs:
   verify:
     if: >-
       github.repository == 'lostgost888/dsh-rea-mode' &&
       ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'release' && !github.event.release.draft && !github.event.release.prerelease))
+       (github.event_name == 'release' && github.event.action == 'published' &&
+        github.actor == 'lostgost888' && startsWith(github.ref, 'refs/tags/v') &&
+        !github.event.release.draft && !github.event.release.prerelease))
     uses: ./.github/workflows/ci.yml
 
   rehearse:
     needs: verify
-    name: Pack once and simulate npm publish
+    name: Build candidate or verify attached archive
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    outputs:
+      publish: ${{ steps.check.outputs.publish }}
+      version: ${{ steps.check.outputs.version }}
+      sha256: ${{ steps.check.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -36,7 +45,52 @@ jobs:
         with:
           node-version: '26.15.0'
           package-manager-cache: false
-      - name: Verify identity, archive and registry integrity (dry-run only)
+      - name: Check identity, Git contents, archive and registry (dry-run only)
+        id: check
         env:
           EXPECTED_TAG: ${{ github.event_name == 'release' && github.event.release.tag_name || inputs.tag }}
         run: python3 -B .github/rehearse.py dry-run
+      - name: Retain the candidate for independent testing
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: npm-candidate-${{ github.sha }}
+          path: ${{ runner.temp }}/verified-package/lostgost-dsh-rea-mode-${{ steps.check.outputs.version }}.tgz
+          if-no-files-found: error
+          retention-days: 2
+          compression-level: 0
+
+  publish:
+    needs: rehearse
+    if: >-
+      github.event_name == 'release' && github.event.action == 'published' &&
+      github.repository == 'lostgost888/dsh-rea-mode' && github.actor == 'lostgost888' &&
+      !github.event.release.draft && !github.event.release.prerelease &&
+      needs.rehearse.outputs.publish == 'true'
+    name: Publish the verified GitHub Release asset to npm
+    runs-on: ubuntu-24.04
+    environment: npm
+    timeout-minutes: 10
+    permissions:
+      id-token: write
+    steps:
+      # Never check out the repository or run package scripts in the OIDC job.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '26.15.0'
+          package-manager-cache: false
+      - name: Download the identical public asset and publish with OIDC
+        shell: bash
+        env:
+          VERSION: ${{ needs.rehearse.outputs.version }}
+          SHA256: ${{ needs.rehearse.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
+          [[ "$SHA256" =~ ^[a-f0-9]{64}$ ]]
+          cd "$(mktemp -d)"
+          file="lostgost-dsh-rea-mode-$VERSION.tgz"
+          curl --proto '=https' --proto-redir '=https' -fsSL --max-time 90 --max-filesize 16777216 \
+            "https://github.com/lostgost888/dsh-rea-mode/releases/download/v$VERSION/$file" -o "$file"
+          printf '%s  %s\n' "$SHA256" "$file" | sha256sum --check --strict -
+          npm publish "./$file" --ignore-scripts --access=public --tag=latest --registry=https://registry.npmjs.org/ --provenance
