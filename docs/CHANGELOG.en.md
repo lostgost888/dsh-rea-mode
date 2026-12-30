@@ -2,6 +2,10 @@
 
 [简体中文](../CHANGELOG.md) · [Home](README.en.md) · [Usage details](DETAIL.en.md)
 
+## 0.4.2 · Missing delegation tool fix
+
+I fixed a bug that could keep you from handing a task to REA even with cross-mode dispatch enabled. The same permission limits still apply.
+
 ## 0.4.1 · Dispatch limits and startup diagnostics
 
 - `subagent_rea` checks the effective depth limit of the source `subagent` instance. It refuses delegation if the source forbids it, authorization changes during approval, or the original instance cannot be verified.

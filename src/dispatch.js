@@ -1,4 +1,3 @@
-import * as Subagent from '@deepseek-ai/dsh-tool-subagent'
 import { delegationDepthOf } from '@deepseek-ai/dsh-subagent'
 import * as Scope from '@deepseek-ai/dsh-scope'
 import { admitted, invalidDispatchArgs, registration, samePolicy, sources, workspace } from './policy.js'
@@ -29,7 +28,26 @@ export function dispatch(ctx, state) {
     const root = ctx.tools.getAll(a)
     return id === 'ptc' ? root.length === 1 && root[0].name === 'run_code' : root.includes(original)
   }
-  function depthPolicy(a, original) {
+  // 使用 DSH 启动时建立的根 Include：配置树的裸包路由可能与插件自己的依赖不同。
+  // 不从工作区、预设行或嵌套 Include 推测导入基址。
+  function rootTree() {
+    try {
+      const root = ctx.loader.resolve('include')
+      if (root.options.name === 'cordis:include' && !root.disabled) return root.subtree
+    } catch { /* Loader 移除入口后 resolve 会抛错。 */ }
+  }
+  async function loadSource() {
+    try {
+      const tree = rootTree()
+      if (!tree) return
+      const module = await tree.import('@deepseek-ai/dsh-tool-subagent')
+      const plugin = ctx.loader.unwrapExports(module)
+      if (typeof plugin?.apply === 'function' && rootTree() === tree) return { tree, plugin }
+    } catch { /* 无法证明宿主来源时，只停用别名。 */ }
+  }
+  function depthPolicy(a, original, binding) {
+    if (!binding || binding.tree !== rootTree()) return
+    const Subagent = binding.plugin
     const runtime = ctx.registry?.get(Subagent)
     const layers = ctx.tools.layers
     const subagents = unwrap(a.ctx.get('subagents'))
@@ -66,15 +84,15 @@ export function dispatch(ctx, state) {
     const hostDepth = configured === undefined ? originalDepth : subagents.resolveMaxDepth()
     if (!Number.isSafeInteger(originalDepth) || !Number.isSafeInteger(hostDepth)) return
     const maxDepth = Math.min(originalDepth, hostDepth)
-    if (maxDepth <= delegationDepthOf(a)) return
+    if (maxDepth < 0) return
     return { ...match, configured, maxDepth, subagents, provider }
   }
   function current(a, record) {
     if (record.closing || attached.get(a) !== record || record.scope !== revision(a) || record.id !== source(a) ||
         !samePolicy(record.policy, workspace(ctx, a)) || !allowed(a, record.id) || record.original !== get(a, 'subagent')) return false
-    const depth = depthPolicy(a, record.original)
+    const depth = depthPolicy(a, record.original, record.binding)
     const fiber = record.fiber
-    return !!depth && fiber?.state === 2 && fiber.effectiveConfig?.maxDepth === depth.maxDepth &&
+    return !!depth && depth.maxDepth > delegationDepthOf(a) && fiber?.state === 2 && fiber.effectiveConfig?.maxDepth === depth.maxDepth &&
       unwrap(fiber.ctx.get('subagents')) === depth.subagents && depth.fiber === record.depth.fiber &&
       depth.mount === record.depth.mount && depth.settings === record.depth.settings &&
       depth.configured === record.depth.configured && depth.maxDepth === record.depth.maxDepth &&
@@ -113,10 +131,14 @@ export function dispatch(ctx, state) {
     }
     if (!allowed(a, id) || attached.has(a) || source(a) !== id) return
     if (get(a, alias)) { unavailable.set(id, '存在同名工具，未接管'); return }
+    const binding = await loadSource()
+    if (attached.has(a) || source(a) !== id || !allowed(a, id) || get(a, alias)) return
     const original = get(a, 'subagent')
-    const depth = depthPolicy(a, original)
-    if (!depth) { unavailable.set(id, '原委派深度禁止派发或无法核实原工具实例'); return }
-    const record = { id, scope: revision(a), policy: workspace(ctx, a), original, depth, checked: new WeakSet() }
+    const depth = depthPolicy(a, original, binding)
+    if (!depth) { unavailable.set(id, '无法核实原工具实例或有效深度'); return }
+    if (depth.maxDepth <= delegationDepthOf(a)) { unavailable.set(id, '委派深度上限为 0，禁止派发'); return }
+    const Subagent = binding.plugin
+    const record = { id, scope: revision(a), policy: workspace(ctx, a), original, binding, depth, checked: new WeakSet() }
     attached.set(a, record)
     record.unguard = a.ctx.tools.guard(exec => exec.name === alias ? guard(a, record, exec) : undefined)
     // 别名和原工具可能命中不同的按名称策略。仅询问原工具的准入决策，不运行工具、

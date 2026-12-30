@@ -1,6 +1,6 @@
 # REA analysis mode
 
-[简体中文](../README.md) · [Usage details](DETAIL.en.md) · [Changelog](CHANGELOG.en.md) · [v0.4.0 release notes (English)](https://github.com/lostgost888/dsh-rea-mode/releases/download/v0.4.0/RELEASE.en.md)
+[简体中文](../README.md) · [Usage details](DETAIL.en.md) · [Changelog](CHANGELOG.en.md) · [Releases](https://github.com/lostgost888/dsh-rea-mode/releases)
 
 Start an **REA** session in [DeepSeek Harness (DSH)](https://github.com/deepseek-ai/deepseek-harness) to use analysis tools on your computer. Each REA session has its own connection. Regular chats do not load the analysis tools. Choose your model in DSH; REA does not require a particular model provider plugin.
 
@@ -12,7 +12,7 @@ Start an **REA** session in [DeepSeek Harness (DSH)](https://github.com/deepseek
 
 ## Get started
 
-Enter `@lostgost/dsh-rea-mode` in **Plugins → Add plugin**, then install and enable it. To pin a version, check the [published versions on npm](https://www.npmjs.com/package/@lostgost/dsh-rea-mode?activeTab=versions). `@lostgost/dsh-rea-mode@0.4.1` works only after that version is published.
+Enter `@lostgost/dsh-rea-mode` in **Plugins → Add plugin**, then install and enable it. To pin this version, enter `@lostgost/dsh-rea-mode@0.4.2`. [See the versions on npm](https://www.npmjs.com/package/@lostgost/dsh-rea-mode?activeTab=versions).
 
 1. Open **Settings → REA analysis mode → Local components**. If REA is missing, select **Install**, review the source and confirm both in DSH and in the local dialog.
 2. Select **Start local connection check**. This tests the local connection without calling a model.

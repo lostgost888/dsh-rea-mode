@@ -1,6 +1,6 @@
 # REA 分析模式
 
-[English](docs/README.en.md) · [使用详情](docs/DETAIL.md) · [更新记录](CHANGELOG.md) · [v0.4.0 发行说明](https://github.com/lostgost888/dsh-rea-mode/releases/tag/v0.4.0)
+[English](docs/README.en.md) · [使用详情](docs/DETAIL.md) · [更新记录](CHANGELOG.md) · [发行说明](https://github.com/lostgost888/dsh-rea-mode/releases)
 
 在 [DeepSeek Harness（DSH）](https://github.com/deepseek-ai/deepseek-harness) 中新建 **REA** 会话，使用本机的分析工具。每个 REA 会话都有独立连接，普通对话不会加载这套工具。你可以直接在 DSH 中选择模型，不需要为 REA 另装指定的模型接入插件。
 
@@ -12,7 +12,7 @@
 
 ## 开始使用
 
-在 **插件 → 添加插件** 中输入 `@lostgost/dsh-rea-mode`，安装并启用。安装指定版本时，请以 [npm 上已发布的版本](https://www.npmjs.com/package/@lostgost/dsh-rea-mode?activeTab=versions) 为准；`@lostgost/dsh-rea-mode@0.4.1` 仅在该版本发布后可用。
+在 **插件 → 添加插件** 中输入 `@lostgost/dsh-rea-mode`，安装并启用。想指定版本，可以输入 `@lostgost/dsh-rea-mode@0.4.2`。[查看已发布版本](https://www.npmjs.com/package/@lostgost/dsh-rea-mode?activeTab=versions)
 
 1. 打开 **设置 → REA 分析模式 → 本机组件**。未找到 REA 时，点击「安装」，核对来源后在 DSH 和本机弹窗中确认。
 2. 点击「启动本地连接检测」。这一步只检查本地连接，不调用模型。

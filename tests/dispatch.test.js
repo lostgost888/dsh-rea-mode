@@ -26,9 +26,10 @@ const hook = registerHooks({ resolve(name, context, next) {
 } })
 const { dispatch } = await import('../src/dispatch.js')
 const Subagent = await import('@deepseek-ai/dsh-tool-subagent')
+const Installed = await import(`data:text/javascript,${encodeURIComponent(mocks.get('@deepseek-ai/dsh-tool-subagent'))}#installed`)
 hook.deregister()
 
-function fixture(id, { maxDepth, globalDepth = 1 } = {}) {
+function fixture(id, { maxDepth, globalDepth = 1, plugin = Subagent } = {}) {
   const defs = new Map(['send_message', 'list_agents'].map(name => [name, { name }]))
   const pre = new Map(), calls = [], hints = [], requests = [], attempts = []
   const cwd = 'C:/fixture'
@@ -49,9 +50,14 @@ function fixture(id, { maxDepth, globalDepth = 1 } = {}) {
     systemPrompt: { getContextOrder() { return 0 }, context(h) { hints.push(h); return () => hints.pop() } } }
   let guard, config, originalRefusal
   const layer = { tools: baseDefs, admits: () => true }
+  const root = { options: { name: 'cordis:include' }, subtree: { async import(name) {
+    assert.equal(name, '@deepseek-ai/dsh-tool-subagent')
+    return plugin
+  } } }
   const ctx = {
     agents: { get: () => agent }, agentPresets: { composedPreset: () => id },
-    registry: { get: plugin => plugin === Subagent ? { callback: Subagent.apply, fibers } : undefined },
+    loader: { resolve: id => id === 'include' ? root : undefined, unwrapExports: mod => mod.default ?? mod },
+    registry: { get: mod => mod === plugin ? { callback: plugin.apply, fibers } : undefined },
     get(k) { if (k === 'subagentModelSelection') throw Error('插件不得读取模型策略'); return services[k] },
     systemPrompt: services.systemPrompt, logger: { warn() {} },
     waterfall: async (_, event, exec, next) => { calls.push([event, exec]); return originalRefusal ?? next() },
@@ -82,20 +88,20 @@ function fixture(id, { maxDepth, globalDepth = 1 } = {}) {
       return () => { remove(); if (baseDefs.get(tool.name) === tool) baseDefs.delete(tool.name) }
     } } }
     const effects = [{ label: 'anonymous', children: [{ label: 'tools.register()', children: [] }] }]
-    const fiber = { uid: 2, state: 2, effectiveConfig: options, ctx: sourceCtx, runtime: { callback: Subagent.apply },
+    const fiber = { uid: 2, state: 2, effectiveConfig: options, ctx: sourceCtx, runtime: { callback: plugin.apply },
       getEffects: () => effects }
     // `scopeOf(fiber.ctx)` is the same standing key inherited by the agent.
     sourceCtx.scope = standing
     sourceCtx.fiber = fiber
     sourceCtx.effect = fn => fn()
     fibers.add(fiber)
-    Subagent.apply(sourceCtx, options)
+    plugin.apply(sourceCtx, options)
     return fiber
   }
   const original = registerSource({ provider: 'spawn', toolName: 'subagent', maxDepth })
   const state = { live: true, audited: true, bindingOk: () => true, config: { dispatchEnabled: true, allowedSourcePresets: [id] } }
   const entry = dispatch(ctx, state)
-  return { agent, entry, defs, state, original, baseDefs, registerSource, policy, calls, hints, attempts, requests,
+  return { agent, entry, defs, state, original, baseDefs, registerSource, policy, calls, hints, attempts, requests, root,
     get config() { return config }, setGlobal(limit) { globalDepth = limit },
     refuse(decision) { originalRefusal = decision },
     async check(args, { name = 'subagent_rea', duringApproval, beforeBody } = {}) {
@@ -121,6 +127,56 @@ function fixture(id, { maxDepth, globalDepth = 1 } = {}) {
 }
 
 const task = { description: '检查', prompt: '合成输入' }
+test('同源码不同模块实例按宿主根树绑定，审批中根树被替换即撤权', async () => {
+  assert.notEqual(Installed.apply, Subagent.apply)
+  const f = fixture('standard', { plugin: Installed, maxDepth: 1 })
+  await f.entry.sync(f.agent)
+  assert.equal(f.entry.count('standard'), 1)
+  assert.equal(await f.check(task), undefined)
+  assert.ok(await f.check(task, { duringApproval() { f.root.subtree = { async import() { return Subagent } } } }))
+  await f.entry.sync(f.agent)
+  assert.equal(f.entry.count('standard'), 0)
+  assert.equal(f.requests.length, 1)
+})
+
+test('根树证据缺失、回调不符和零深度分别拒绝，不退回插件副本', async () => {
+  for (const change of [f => { delete f.root.subtree }, f => { f.root.subtree.import = async () => Installed },
+    f => { f.root.subtree.import = async () => { throw Error('unresolved') } },
+    f => { f.original.runtime.callback = Installed.apply }]) {
+    const f = fixture('standard')
+    change(f)
+    await f.entry.sync(f.agent)
+    assert.equal(f.entry.count('standard'), 0)
+    assert.match(f.entry.unavailable.get('standard'), /无法核实原工具实例/)
+  }
+  for (const plugin of [Installed, Subagent]) {
+    const f = fixture('standard', { plugin, maxDepth: 0 })
+    await f.entry.sync(f.agent)
+    assert.equal(f.entry.count('standard'), 0)
+    assert.match(f.entry.unavailable.get('standard'), /深度上限为 0/)
+  }
+})
+
+test('根树导入期间撤权或替换树时，不使用晚到的模块', async () => {
+  for (const change of [f => { f.state.config.dispatchEnabled = false }, f => { f.root.subtree = { ...f.root.subtree } }]) {
+    const f = fixture('standard', { plugin: Installed })
+    f.root.subtree.import = async () => { await Promise.resolve(); change(f); return Installed }
+    await f.entry.sync(f.agent)
+    assert.equal(f.entry.count('standard'), 0)
+    assert.equal(f.config, undefined)
+  }
+})
+
+test('双副本下原挂载重新发布等值有效配置也不能沿用审批或重新认领', async () => {
+  const f = fixture('standard', { plugin: Installed, maxDepth: 1 })
+  await f.entry.sync(f.agent)
+  assert.equal(f.entry.count('standard'), 1)
+  assert.ok(await f.check(task, { duringApproval() { f.original.effectiveConfig = { ...f.original.effectiveConfig } } }))
+  await f.entry.sync(f.agent)
+  assert.equal(f.entry.count('standard'), 0)
+  assert.deepEqual(f.attempts, [])
+})
+
 test('派发入口与父模型及目录无关，固定目标为 rea，宿主原样接收任务参数', async () => {
   for (const id of ['standard', 'ptc', 'cordis']) {
     const f = fixture(id)

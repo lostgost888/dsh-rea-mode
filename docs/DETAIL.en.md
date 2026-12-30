@@ -10,6 +10,7 @@
 
 - Only authorized root sessions can call `subagent_rea`. The tool starts a child with the `rea` preset and leaves ordinary delegation tools unchanged. Wait for the completion notice after the task starts.
 - If you omit the model, DSH uses its child defaults or inheritance rules. DSH and the provider validate explicit selections. The plugin does not restrict providers, models, or reasoning effort.
+- If DSH loads two copies of the delegation module, the plugin checks the tool actually used by DSH. This does not grant any additional permissions.
 - If the tool is missing, check the source preset, session permissions, delegation tools, and local REA status. A visible tool may have no remaining delegation depth. REA takes the lower of the source instance’s limit and the host default. It withholds the alias if the budget is exhausted or the source cannot be verified. Changes to the effective limit, tool identity, or workspace access while approval is pending invalidate the request.
 
 ## Local components and connections

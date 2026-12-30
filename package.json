@@ -1,6 +1,6 @@
 {
   "name": "@lostgost/dsh-rea-mode",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "REA 分析模式：在 DeepSeek Harness 中为每个 REA 会话独立连接本机分析工具，支持原生 PTC、受控派发和可选 OPS。",
   "author": "lostgost",
   "license": "MIT",
